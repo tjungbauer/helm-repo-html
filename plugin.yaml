@@ -1,6 +1,6 @@
 ---
 name: "repo-html"
-version: "0.0.8"
+version: "0.1.0"
 usage: "Outputs a nice html page for index.yaml"
 description: |-
   Outputs a nice html page for index.yaml
