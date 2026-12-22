@@ -39,6 +39,66 @@ jobs:
           persist-credentials: false
       - run: shellcheck install-binary.sh
 
+  # Installs the plugin from this checkout and runs it through Helm,
+  # the way users call it.
+  helm-plugin:
+    name: helm-plugin (${{ matrix.os }}, ${{ matrix.helm }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, helm: v3.22.2 }
+          - { os: ubuntu-latest, helm: v4.3.3 }
+          - { os: macos-15, helm: v4.3.3 }
+          - { os: macos-latest, helm: v4.3.3 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ matrix.helm }}
+
+      - name: Install plugin from checkout
+        env:
+          SKIP_BIN_INSTALL: "1"
+        run: |
+          go build -o bin/helm-repo-html .
+          helm plugin install "${GITHUB_WORKSPACE}"
+          helm plugin list
+
+      - name: Run plugin through Helm
+        run: |
+          mkdir -p "${RUNNER_TEMP}/repo/src/demo"
+          printf 'apiVersion: v2\nname: demo\nversion: 1.0.0\nappVersion: "1.0"\ndescription: demo chart\n' > "${RUNNER_TEMP}/repo/src/demo/Chart.yaml"
+          cd "${RUNNER_TEMP}/repo"
+          helm package src/demo
+          helm repo index . --url https://example.org/charts
+
+          # built-in template
+          helm repo-html --repo-name demo --repo-url https://example.org/charts
+          grep -q 'helm repo add demo https://example.org/charts' index.html
+
+          # example template
+          helm repo-html -t "${GITHUB_WORKSPACE}/examples/index.tpl" --repo-name demo --repo-url https://example.org/charts -o example.html
+          grep -q 'helm install my-demo demo/demo --version 1.0.0' example.html
+
+          # stdout, debug flag, version
+          grep -q '<!DOCTYPE html>' <<< "$(helm repo-html -o -)"
+          helm repo-html --debug --title "Debug" -o debug.html
+          helm repo-html version
+
+          # errors must fail the command
+          if helm repo-html unexpected-arg; then echo "::error::expected failure for positional argument"; exit 1; fi
+          if helm repo-html -t missing.tpl; then echo "::error::expected failure for missing template"; exit 1; fi
+
   # Builds all release artifacts without publishing, so a broken release
   # configuration is caught before a tag is pushed.
   goreleaser-snapshot:
