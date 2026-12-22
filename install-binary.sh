@@ -3,10 +3,10 @@
 # Combination of the Glide and Helm scripts (Borrowed from https://github.com/bacongobbler/helm-whatup/blob/master/install-binary.sh)
 
 PROJECT_NAME="helm-repo-html"
-PROJECT_GH="halkeye/$PROJECT_NAME"
+PROJECT_GH="tjungbauer/$PROJECT_NAME"
 
 [ -z "$HELM_HOME" ] && HELM_HOME=$(helm env | grep 'HELM_DATA_HOME' | cut -d '=' -f    2 | tr -d '"')
-: ${HELM_PLUGIN_PATH:="$HELM_HOME/plugins/helm-repo-html"}
+: "${HELM_PLUGIN_PATH:="$HELM_HOME/plugins/helm-repo-html"}"
 
 if [[ $SKIP_BIN_INSTALL == "1" ]]; then
   echo "Skipping binary install"
@@ -30,7 +30,7 @@ initArch() {
 
 # initOS discovers the operating system for this system.
 initOS() {
-  OS=$(echo `uname`)
+  OS=$(uname)
 
   case "$OS" in
     # Minimalist GNU for Windows
@@ -47,24 +47,28 @@ verifySupported() {
   fi
 }
 
-# getDownloadURL checks the latest available version.
+# getDownloadURL builds the download URL of the release matching the version
+# in plugin.yaml. Asset names are defined in .goreleaser.yaml.
 getDownloadURL() {
-  # Use the GitHub API to find the latest version for this project.
-  local latest_url="https://api.github.com/repos/$PROJECT_GH/releases/latest"
-  if type "curl" > /dev/null; then
-    DOWNLOAD_URL=$(curl -s $latest_url | grep $OS | grep $ARCH | awk '/"browser_download_url":/{gsub( /[,"]/,"", $2); print $2}')
-  elif type "wget" > /dev/null; then
-    DOWNLOAD_URL=$(wget -q -O - $latest_url | grep $OS | grep $ARCH | awk '/"browser_download_url":/{gsub( /[,"]/,"", $2); print $2}')
+  local plugin_yaml version asset
+  plugin_yaml="$(dirname "$0")/plugin.yaml"
+  version=$(sed -n 's/^version:[[:space:]]*"\{0,1\}\([^"]*\)"\{0,1\}[[:space:]]*$/\1/p' "$plugin_yaml" 2>/dev/null || true)
+  asset="${PROJECT_NAME}_${OS}_${ARCH}.tar.gz"
+  if [ -n "$version" ]; then
+    DOWNLOAD_URL="https://github.com/$PROJECT_GH/releases/download/v${version}/${asset}"
+  else
+    echo "Could not read version from $plugin_yaml, using the latest release"
+    DOWNLOAD_URL="https://github.com/$PROJECT_GH/releases/latest/download/${asset}"
   fi
 }
 
-# downloadFile downloads the latest binary package and also the checksum
-# for that binary.
+# downloadFile downloads the binary package.
 downloadFile() {
-  PLUGIN_TMP_FILE="/tmp/${PROJECT_NAME}.tgz"
+  PLUGIN_TMP_DIR=$(mktemp -d)
+  PLUGIN_TMP_FILE="$PLUGIN_TMP_DIR/${PROJECT_NAME}.tgz"
   echo "Downloading $DOWNLOAD_URL"
   if type "curl" > /dev/null; then
-    curl -s -L "$DOWNLOAD_URL" -o "$PLUGIN_TMP_FILE"
+    curl -fsSL "$DOWNLOAD_URL" -o "$PLUGIN_TMP_FILE"
   elif type "wget" > /dev/null; then
     wget -q -O "$PLUGIN_TMP_FILE" "$DOWNLOAD_URL"
   fi
@@ -72,8 +76,8 @@ downloadFile() {
 
 # installFile unpacks and installs plugin
 installFile() {
-  HELM_TMP="/tmp/$PROJECT_NAME"
-  mkdir -p "$HELM_TMP"
+  HELM_TMP="$PLUGIN_TMP_DIR/extract"
+  mkdir -p "$HELM_TMP" "$HELM_PLUGIN_PATH"
   tar xf "$PLUGIN_TMP_FILE" -C "$HELM_TMP"
   echo "Preparing to install into ${HELM_PLUGIN_PATH}"
   cp -R "$HELM_TMP/bin" "$HELM_PLUGIN_PATH/"
@@ -82,9 +86,10 @@ installFile() {
 # fail_trap is executed if an error occurs.
 fail_trap() {
   result=$?
+  [ -n "$PLUGIN_TMP_DIR" ] && rm -rf "$PLUGIN_TMP_DIR"
   if [ "$result" != "0" ]; then
     echo "Failed to install $PROJECT_NAME"
-    echo "\tFor support, go to https://github.com/${PROJECT_GH}"
+    printf '\tFor support, go to https://github.com/%s\n' "${PROJECT_GH}"
   fi
   exit $result
 }
@@ -92,8 +97,8 @@ fail_trap() {
 # testVersion tests the installed client to make sure it is working.
 testVersion() {
   set +e
-  echo "$PROJECT_NAME installed into $HELM_PLUGIN_PATH/$PROJECT_NAME"
-  $HELM_PLUGIN_PATH/bin/$PROJECT_NAME -h
+  echo "$PROJECT_NAME installed into $HELM_PLUGIN_PATH/bin/$PROJECT_NAME"
+  "$HELM_PLUGIN_PATH/bin/$PROJECT_NAME" -h
   set -e
 }
 

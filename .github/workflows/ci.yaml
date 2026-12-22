@@ -1,0 +1,96 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+
+      - name: Check go.mod / go.sum are tidy
+        run: go mod tidy -diff
+
+      - name: Check formatting
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+
+      - run: go vet ./...
+      - run: go build ./...
+      - run: go test ./...
+
+  shellcheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: shellcheck install-binary.sh
+
+  # Builds all release artifacts without publishing, so a broken release
+  # configuration is caught before a tag is pushed.
+  goreleaser-snapshot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: check
+
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: release --snapshot --clean
+
+      - name: Verify archives match what install-binary.sh expects
+        run: |
+          # <uname>_<uname -m as mapped by install-binary.sh>
+          for platform in Linux_x86_64 Linux_i386 Linux_arm64 Linux_armv6 Linux_armv7 Darwin_x86_64 Darwin_arm64; do
+            archive="dist/helm-repo-html_${platform}.tar.gz"
+            test -f "${archive}" || { echo "::error::missing ${archive}"; exit 1; }
+            contents=$(tar tzf "${archive}")
+            for f in bin/helm-repo-html plugin.yaml; do
+              grep -qx "${f}" <<< "${contents}" || { echo "::error::${archive} does not contain ${f}"; exit 1; }
+            done
+          done
+          ls -l dist/*.tar.gz
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.3
+
+      - name: Smoke test the linux/amd64 binary
+        run: |
+          tar xzf dist/helm-repo-html_Linux_x86_64.tar.gz -C "${RUNNER_TEMP}"
+          "${RUNNER_TEMP}/bin/helm-repo-html" version
+          mkdir -p "${RUNNER_TEMP}/repo/src/demo"
+          printf 'apiVersion: v2\nname: demo\nversion: 1.0.0\nappVersion: "1.0"\ndescription: demo chart\n' > "${RUNNER_TEMP}/repo/src/demo/Chart.yaml"
+          cd "${RUNNER_TEMP}/repo"
+          helm package src/demo
+          helm repo index . --url https://example.org/charts
+          "${RUNNER_TEMP}/bin/helm-repo-html" --repo-name demo --repo-url https://example.org/charts
+          grep -q 'helm repo add demo https://example.org/charts' index.html
+          grep -q 'demo-1.0.0.tgz' index.html

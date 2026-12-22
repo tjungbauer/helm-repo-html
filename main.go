@@ -21,6 +21,10 @@ Check to see if there is an updated version available for installed charts.
 var outputFile string
 var inputFile string
 var templateFile string
+var repoName string
+var repoURL string
+var pageTitle string
+var pageDescription string
 var version = "canary"
 var commit string
 var date string
@@ -61,6 +65,21 @@ type Charts struct {
 	Generated  time.Time               `yaml:"generated"`
 }
 
+// RepoInfo describes the Helm repository the page is generated for
+type RepoInfo struct {
+	Name        string
+	URL         string
+	Title       string
+	Description string
+}
+
+// TemplateData is the data passed to the template. Charts is embedded so
+// existing templates can keep using .Entries, .Generated and .APIVersion.
+type TemplateData struct {
+	Charts
+	Repo RepoInfo
+}
+
 func main() {
 	rootDir, _ := os.Getwd()
 
@@ -85,6 +104,10 @@ func main() {
 	cmd.Flags().StringVarP(&outputFile, "output", "o", path.Join(rootDir, "index.html"), "output filename")
 	cmd.Flags().StringVarP(&inputFile, "input", "i", path.Join(rootDir, "index.yaml"), "input filename")
 	cmd.Flags().StringVarP(&templateFile, "template", "t", path.Join(rootDir, "index.tpl"), "template (go html/template format) filename")
+	cmd.Flags().StringVar(&repoName, "repo-name", "helm-charts", "repository name used in the 'helm repo add' example")
+	cmd.Flags().StringVar(&repoURL, "repo-url", "", "public repository URL; the 'helm repo add' example is only shown when set")
+	cmd.Flags().StringVar(&pageTitle, "title", "Helm Charts", "page title")
+	cmd.Flags().StringVar(&pageDescription, "description", "", "optional introduction text shown below the title")
 
 	if err := cmd.Execute(); err != nil {
 		os.Exit(1)
@@ -128,7 +151,17 @@ func run(cmd *cobra.Command, args []string) error {
 		log.Info("Outputting template " + outputFile)
 	}
 
-	err = htmlTemplate.Execute(outputHandle, charts)
+	templateData := TemplateData{
+		Charts: charts,
+		Repo: RepoInfo{
+			Name:        repoName,
+			URL:         repoURL,
+			Title:       pageTitle,
+			Description: pageDescription,
+		},
+	}
+
+	err = htmlTemplate.Execute(outputHandle, templateData)
 	if err != nil {
 		return fmt.Errorf("Error creating template: %v", err)
 	}
@@ -140,7 +173,7 @@ var (
 <!DOCTYPE html>
 <html>
   <head>
-    <title>Helm Charts</title>
+    <title>{{ .Repo.Title }}</title>
     <meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/github-markdown-css/2.10.0/github-markdown.min.css" />
@@ -163,14 +196,17 @@ var (
   <body>
 
     <section class="markdown-body">
-      <h1>Helm Charts</h1>
+      <h1>{{ .Repo.Title }}</h1>
+      {{- if .Repo.Description }}
+
+      <p>{{ .Repo.Description }}</p>
+      {{- end }}
+      {{- if .Repo.URL }}
 
       <h2>Usage</h2>
-      <pre lang="no-highlight"><code>
-        helm repo add halkeye https://halkeye.github.io/helm-charts
-      </code></pre>
-
-      <p>These are presented as is. Anyone is free to use them, and make suggestions, but they were created for my own use. At some point I want to submit them to the actual helm charts repo.</p>
+      <pre lang="no-highlight"><code>helm repo add {{ .Repo.Name }} {{ .Repo.URL }}
+helm repo update</code></pre>
+      {{- end }}
 
       <h2>Charts</h2>
 

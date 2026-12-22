@@ -1,4 +1,4 @@
-module github.com/halkeye/helm-repo-html
+module github.com/tjungbauer/helm-repo-html
 
 require (
 	github.com/sirupsen/logrus v1.9.3
