@@ -1,11 +1,11 @@
 ---
 name: "repo-html"
-version: "0.1.0"
-usage: "Outputs a nice html page for index.yaml"
+version: "0.3.0"
+usage: "Generate an index.html page for a Helm chart repository"
 description: |-
-  Outputs a nice html page for index.yaml
+  Generates an index.html page for a Helm chart repository based on its index.yaml.
+  https://github.com/tjungbauer/helm-repo-html
 ignoreFlags: false
-useTunnel: false
 command: "$HELM_PLUGIN_DIR/bin/helm-repo-html"
 hooks:
   install: "$HELM_PLUGIN_DIR/install-binary.sh"

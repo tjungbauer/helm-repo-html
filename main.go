@@ -1,33 +1,28 @@
 package main
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"html/template"
-	"io/ioutil"
+	"io"
+	"io/fs"
 	"os"
-	"path"
+	"path/filepath"
+	"strings"
 	"time"
 
-	"gopkg.in/yaml.v2"
-
-	log "github.com/sirupsen/logrus"
+	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
+	"gopkg.in/yaml.v2"
 )
 
-const globalUsage = `
-Check to see if there is an updated version available for installed charts.
-`
-
-var outputFile string
-var inputFile string
-var templateFile string
-var repoName string
-var repoURL string
-var pageTitle string
-var pageDescription string
-var version = "canary"
-var commit string
-var date string
+// Set at build time via -ldflags (see .goreleaser.yaml).
+var (
+	version = "canary"
+	commit  string
+	date    string
+)
 
 // MaintainerEntry is a list of maintainers for a chart
 type MaintainerEntry struct {
@@ -80,96 +75,200 @@ type TemplateData struct {
 	Repo RepoInfo
 }
 
+// options holds the command line flags.
+type options struct {
+	input       string
+	output      string
+	template    string
+	repoName    string
+	repoURL     string
+	title       string
+	description string
+	debug       bool
+}
+
 func main() {
-	rootDir, _ := os.Getwd()
-
-	cmd := &cobra.Command{
-		Use:   "repo-html [flags]",
-		Short: fmt.Sprintf("Generates an html file for a repo (helm-repo-html %s)", version),
-		RunE:  run,
-	}
-
-	var versionCmd = &cobra.Command{
-		Use:   "version",
-		Short: "print current helm-repo-html version",
-		Long:  ``,
-		Run: func(cmd *cobra.Command, args []string) {
-			fmt.Println("version:", version)
-			fmt.Println("commit:", commit)
-			fmt.Println("date:", date)
-		},
-	}
-	cmd.AddCommand(versionCmd)
-
-	cmd.Flags().StringVarP(&outputFile, "output", "o", path.Join(rootDir, "index.html"), "output filename")
-	cmd.Flags().StringVarP(&inputFile, "input", "i", path.Join(rootDir, "index.yaml"), "input filename")
-	cmd.Flags().StringVarP(&templateFile, "template", "t", path.Join(rootDir, "index.tpl"), "template (go html/template format) filename")
-	cmd.Flags().StringVar(&repoName, "repo-name", "helm-charts", "repository name used in the 'helm repo add' example")
-	cmd.Flags().StringVar(&repoURL, "repo-url", "", "public repository URL; the 'helm repo add' example is only shown when set")
-	cmd.Flags().StringVar(&pageTitle, "title", "Helm Charts", "page title")
-	cmd.Flags().StringVar(&pageDescription, "description", "", "optional introduction text shown below the title")
-
-	if err := cmd.Execute(); err != nil {
+	if err := newRootCmd(os.Stdout, os.Stderr).Execute(); err != nil {
 		os.Exit(1)
 	}
 }
 
-func run(cmd *cobra.Command, args []string) error {
-	var err error
-	var htmlTemplate *template.Template
-	if _, err := os.Stat(templateFile); os.IsNotExist(err) {
-		log.Info("Template file not found, using default")
-		htmlTemplate = defaultHTMLTemplate
-	} else {
-		log.Info("Template file: " + templateFile)
-		htmlTemplate = template.Must(template.New(path.Base(templateFile)).ParseFiles(templateFile))
-	}
+func newRootCmd(stdout, stderr io.Writer) *cobra.Command {
+	opts := &options{}
 
-	log.Info("Reading " + inputFile)
-	data, err := ioutil.ReadFile(inputFile)
+	cmd := &cobra.Command{
+		Use:   "repo-html [flags]",
+		Short: "Generate an index.html page for a Helm chart repository",
+		Long: `Generate an index.html page for a Helm chart repository.
+
+Reads the repository index (index.yaml, as created by "helm repo index") and
+renders it with the built-in template or a custom Go html/template.`,
+		Version:       version,
+		Args:          noPositionalArgs,
+		SilenceUsage:  true,
+		SilenceErrors: false,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			log := newLogger(stderr, opts.debug || os.Getenv("HELM_DEBUG") == "true")
+			return run(opts, cmd.Flags().Changed("template"), stdout, log)
+		},
+	}
+	cmd.SetOut(stdout)
+	cmd.SetErr(stderr)
+	cmd.SetVersionTemplate("helm-repo-html {{ .Version }}\n")
+
+	cmd.AddCommand(&cobra.Command{
+		Use:   "version",
+		Short: "Print the helm-repo-html version",
+		Args:  cobra.NoArgs,
+		Run: func(cmd *cobra.Command, _ []string) {
+			out := cmd.OutOrStdout()
+			fmt.Fprintln(out, "version:", version)
+			fmt.Fprintln(out, "commit:", commit)
+			fmt.Fprintln(out, "date:", date)
+		},
+	})
+
+	f := cmd.Flags()
+	f.StringVarP(&opts.input, "input", "i", "index.yaml", "repository index to read")
+	f.StringVarP(&opts.output, "output", "o", "index.html", `file to write, "-" for stdout`)
+	f.StringVarP(&opts.template, "template", "t", "index.tpl", "custom template (Go html/template); if not set explicitly and the file does not exist, the built-in template is used")
+	f.StringVar(&opts.repoName, "repo-name", "helm-charts", "repository name used in the 'helm repo add' example")
+	f.StringVar(&opts.repoURL, "repo-url", "", "public repository URL; the 'helm repo add' example is only shown when set")
+	f.StringVar(&opts.title, "title", "Helm Charts", "page title")
+	f.StringVar(&opts.description, "description", "", "optional introduction text shown below the title")
+	// Helm passes its global --debug flag through to plugins in some cases,
+	// so accept it here (HELM_DEBUG=true is honoured as well).
+	f.BoolVar(&opts.debug, "debug", false, "enable verbose output")
+
+	return cmd
+}
+
+// noPositionalArgs rejects positional arguments with a clearer message than
+// cobra's default "unknown command".
+func noPositionalArgs(cmd *cobra.Command, args []string) error {
+	if len(args) > 0 {
+		return fmt.Errorf("unexpected argument(s) %q; all options are flags, see '%s --help'", strings.Join(args, " "), cmd.CommandPath())
+	}
+	return nil
+}
+
+func newLogger(out io.Writer, debug bool) *logrus.Logger {
+	log := logrus.New()
+	log.SetOutput(out)
+	log.SetLevel(logrus.InfoLevel)
+	if debug {
+		log.SetLevel(logrus.DebugLevel)
+	}
+	return log
+}
+
+func run(opts *options, templateExplicit bool, stdout io.Writer, log *logrus.Logger) error {
+	tpl, err := loadTemplate(opts.template, templateExplicit, log)
 	if err != nil {
-		return fmt.Errorf("Error reading yaml file: %v", err)
+		return err
 	}
 
-	charts := Charts{}
-	log.Info("Processing yaml")
-	err = yaml.Unmarshal([]byte(data), &charts)
+	log.Debugf("Reading %s", opts.input)
+	charts, err := loadIndex(opts.input)
 	if err != nil {
-		return fmt.Errorf("Error processing yaml file: %v", err)
-	}
-	var outputHandle *os.File
-
-	if outputFile == "-" {
-		outputHandle = os.Stdout
-		log.Info("Outputting template to stdout")
-	} else {
-		log.Info("Creating " + outputFile)
-		outputHandle, err = os.Create(outputFile)
-		if err != nil {
-			return fmt.Errorf("Error creating index file: %v", err)
-		}
-		log.Info("Outputting template " + outputFile)
+		return err
 	}
 
-	templateData := TemplateData{
+	data := TemplateData{
 		Charts: charts,
 		Repo: RepoInfo{
-			Name:        repoName,
-			URL:         repoURL,
-			Title:       pageTitle,
-			Description: pageDescription,
+			Name:        opts.repoName,
+			URL:         opts.repoURL,
+			Title:       opts.title,
+			Description: opts.description,
 		},
 	}
 
-	err = htmlTemplate.Execute(outputHandle, templateData)
-	if err != nil {
-		return fmt.Errorf("Error creating template: %v", err)
+	// Render into memory first, so a template error never leaves a
+	// half-written file (or partial output on stdout) behind.
+	var buf bytes.Buffer
+	if err := tpl.Execute(&buf, data); err != nil {
+		return fmt.Errorf("rendering template: %w", err)
 	}
-	return err
+
+	if opts.output == "-" {
+		_, err := stdout.Write(buf.Bytes())
+		return err
+	}
+
+	if err := writeFileAtomic(opts.output, buf.Bytes(), 0o644); err != nil {
+		return fmt.Errorf("writing %s: %w", opts.output, err)
+	}
+	log.Infof("Wrote %s (%d charts)", opts.output, len(charts.Entries))
+	return nil
 }
 
-var (
-	defaultHTMLTemplate = template.Must(template.New("htmlTemplate").Parse(`
+// loadTemplate parses the custom template at path. If the file does not exist
+// and was not explicitly requested, the built-in template is returned.
+func loadTemplate(path string, explicit bool, log *logrus.Logger) (*template.Template, error) {
+	_, err := os.Stat(path)
+	switch {
+	case err == nil:
+	case errors.Is(err, fs.ErrNotExist) && !explicit:
+		log.Debugf("Template file %s not found, using built-in template", path)
+		return defaultHTMLTemplate, nil
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, fmt.Errorf("template file %s not found", path)
+	default:
+		return nil, fmt.Errorf("reading template file: %w", err)
+	}
+
+	log.Debugf("Using template file %s", path)
+	tpl, err := template.New(filepath.Base(path)).ParseFiles(path)
+	if err != nil {
+		return nil, fmt.Errorf("parsing template: %w", err)
+	}
+	return tpl, nil
+}
+
+// loadIndex reads and parses a Helm repository index file.
+func loadIndex(path string) (Charts, error) {
+	var charts Charts
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return charts, fmt.Errorf("reading repository index: %w", err)
+	}
+	if err := yaml.Unmarshal(data, &charts); err != nil {
+		return charts, fmt.Errorf("parsing repository index %s: %w", path, err)
+	}
+	if charts.APIVersion == "" {
+		return charts, fmt.Errorf("%s has no apiVersion; is it a Helm repository index created by 'helm repo index'?", path)
+	}
+	return charts, nil
+}
+
+// writeFileAtomic writes data to a temporary file in the target directory and
+// renames it into place, so readers never see a partially written file.
+func writeFileAtomic(path string, data []byte, perm os.FileMode) (err error) {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmp.Name())
+		}
+	}()
+
+	if _, err = tmp.Write(data); err != nil {
+		return err
+	}
+	if err = tmp.Chmod(perm); err != nil {
+		return err
+	}
+	if err = tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+var defaultHTMLTemplate = template.Must(template.New("htmlTemplate").Parse(`
 <!DOCTYPE html>
 <html>
   <head>
@@ -211,25 +310,29 @@ helm repo update</code></pre>
       <h2>Charts</h2>
 
       <ul>
-			{{range $key, $chartEntry := .Entries }}
+			{{- range $name, $versions := .Entries }}
+			{{- with $versions }}
+			{{- $latest := index . 0 }}
 				<li>
 					<p>
-						{{ (index $chartEntry 0).Name }}
-						(<a href="{{ (index (index $chartEntry 0).Urls 0) }}" title="{{ (index (index $chartEntry 0).Urls 0) }}">
-						{{ (index $chartEntry 0).Version }}
-						@
-						{{ (index $chartEntry 0).AppVersion }}
-						</a>)
+						{{ $latest.Name }}
+						{{- if $latest.Urls }}
+						(<a href="{{ index $latest.Urls 0 }}" title="{{ index $latest.Urls 0 }}">{{ $latest.Version }} @ {{ $latest.AppVersion }}</a>)
+						{{- else }}
+						({{ $latest.Version }} @ {{ $latest.AppVersion }})
+						{{- end }}
 					</p>
 					<p>
-						{{ (index $chartEntry 0).Description }}
+						{{ $latest.Description }}
 					</p>
 				</li>
-			{{end}}
+			{{- end }}
+			{{- end }}
       </ul>
     </section>
-		<time datetime="{{ .Generated.Format "2006-01-02T15:04:05" }}" pubdate id="generated">{{ .Generated.Format "Mon Jan 2 2006 03:04:05PM MST-07:00" }}</time>
+    {{- if not .Generated.IsZero }}
+		<time datetime="{{ .Generated.Format "2006-01-02T15:04:05" }}" id="generated">{{ .Generated.Format "Mon Jan 2 2006 03:04:05PM MST-07:00" }}</time>
+    {{- end }}
   </body>
 </html>
 `))
-)
