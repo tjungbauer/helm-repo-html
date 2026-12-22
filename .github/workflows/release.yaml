@@ -47,13 +47,18 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   # End-to-end check: install the just-published release exactly like a user would.
+  # macOS runs a single job only: GitHub's macOS arm64 runners are often
+  # unavailable due to capacity constraints. If it is cancelled with "The job was
+  # not acquired by Runner", re-run it (see CONTRIBUTING.md).
   verify-install:
     needs: goreleaser
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-        helm: [v3.22.2, v4.3.3]
+        include:
+          - { os: ubuntu-latest, helm: v3.22.2 }
+          - { os: ubuntu-latest, helm: v4.3.3 }
+          - { os: macos-latest, helm: v4.3.3 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:

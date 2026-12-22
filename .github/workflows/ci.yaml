@@ -41,6 +41,9 @@ jobs:
 
   # Installs the plugin from this checkout and runs it through Helm,
   # the way users call it.
+  # Linux only: GitHub's macOS arm64 runners are frequently unavailable due to
+  # capacity constraints. macOS is covered by the release verification.
+  # Job names are required status checks in the protect-main ruleset; keep them stable.
   helm-plugin:
     name: helm-plugin (${{ matrix.os }}, ${{ matrix.helm }})
     runs-on: ${{ matrix.os }}
@@ -51,8 +54,6 @@ jobs:
         include:
           - { os: ubuntu-latest, helm: v3.22.2 }
           - { os: ubuntu-latest, helm: v4.3.3 }
-          - { os: macos-15, helm: v4.3.3 }
-          - { os: macos-latest, helm: v4.3.3 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
