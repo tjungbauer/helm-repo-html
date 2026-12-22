@@ -93,8 +93,11 @@ goreleaser release --snapshot --clean   # builds all archives into dist/
 `main` is protected:
 
 - Changes go through pull requests.
-- These checks must pass: `go`, `shellcheck`, `goreleaser-snapshot` and
-  `Analyze` (CodeQL). CI also installs the plugin with Helm 3 and Helm 4.
+- These checks must pass: `go`, `shellcheck`, `goreleaser-snapshot`,
+  `Analyze` (CodeQL), and `helm-plugin (ubuntu-latest, v3.22.2)` /
+  `helm-plugin (ubuntu-latest, v4.3.3)`, which install the plugin from the
+  checkout and run it through Helm 3 and Helm 4. If you rename a CI job or
+  change the Helm versions, update the required checks in the ruleset as well.
 - Commits on `main` must be signed. Pull requests are squash-merged, so GitHub
   signs the resulting commit. If you want your own commits to show as verified,
   see [signing commits](https://docs.github.com/en/authentication/managing-commit-signature-verification/signing-commits).
@@ -116,17 +119,26 @@ The version in `plugin.yaml` is the single source of truth.
 3. The `release` workflow:
    - fails if the tag does not match the version in `plugin.yaml`,
    - builds and publishes the GitHub release with GoReleaser,
-   - installs the published plugin with Helm 3 and Helm 4 on Linux and macOS
-     to verify that users can install it.
+   - installs the published plugin like a user would (Linux with Helm 3 and
+     Helm 4, macOS with Helm 4) to verify that it can be installed.
 
 If only `verify-install` jobs fail with GitHub infrastructure errors (e.g. "The
-job was not acquired by Runner of type hosted", which happens when no macOS
-runner is available), the release itself is fine. Re-run just the failed jobs;
-the `goreleaser` job is not repeated:
+job was not acquired by Runner of type hosted" – GitHub's macOS arm64 runners
+are often unavailable due to capacity constraints), the release itself is fine.
+Re-run just the failed jobs; the `goreleaser` job is not repeated:
 
 ```bash
 gh run list --workflow release --limit 1     # find the run ID
 gh run rerun <run-id> --failed
+```
+
+Alternatively, verify the release on a Mac yourself, without touching your
+Helm setup:
+
+```bash
+export HELM_DATA_HOME=$(mktemp -d) HELM_CONFIG_HOME=$(mktemp -d) HELM_CACHE_HOME=$(mktemp -d)
+helm plugin install --verify=false https://github.com/tjungbauer/helm-repo-html --version vX.Y.Z
+helm repo-html --version
 ```
 
 Never re-push or move a release tag to retry a release.
